@@ -83,7 +83,9 @@
   </div>
 
   <script>
-    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    let ws = null;
+    let reconnectTimer = null;
+    let reconnectAttempts = 0;
 
     let currentRoom = null;
     let myColor = null;
@@ -134,10 +136,29 @@
 
     function setStatus(el, text) { el.textContent = text; }
 
-    ws.onopen = () => setStatus(document.getElementById('lobbyStatus'), '已连接');
-    ws.onclose = () => setStatus(document.getElementById('lobbyStatus'), '断开连接');
+    function connect() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      setStatus(document.getElementById('lobbyStatus'), '连接中...');
+      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
 
-    ws.onmessage = (ev) => {
+      ws.onopen = () => {
+        reconnectAttempts = 0;
+        setStatus(document.getElementById('lobbyStatus'), '已连接');
+      };
+      ws.onclose = () => {
+        const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+        reconnectAttempts += 1;
+        setStatus(document.getElementById('lobbyStatus'), `断开连接，${Math.floor(delay/1000)}秒后重试`);
+        reconnectTimer = setTimeout(connect, delay);
+      };
+      ws.onerror = () => {
+        setStatus(document.getElementById('lobbyStatus'), '连接异常，稍后重试');
+      };
+
+      ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'room_created' || msg.type === 'room_update') {
         currentRoom = msg.payload.room_id;
@@ -176,24 +197,35 @@
       if (msg.type === 'error') {
         alert(msg.payload.message);
       }
-    };
+      };
+    }
 
-    document.getElementById('create').onclick = () => ws.send(JSON.stringify({type:'create_room'}));
+    function sendMsg(type, payload = {}) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert('未连接到服务器，请稍等重试');
+        return;
+      }
+      ws.send(JSON.stringify({type, payload}));
+    }
+
+    connect();
+
+    document.getElementById('create').onclick = () => sendMsg('create_room');
     document.getElementById('join').onclick = () => {
       const roomId = document.getElementById('roomId').value.trim();
       if (!roomId) return;
-      ws.send(JSON.stringify({type:'join_room', payload:{room_id: roomId}}));
+      sendMsg('join_room', {room_id: roomId});
     };
     document.getElementById('watch').onclick = () => {
       const roomId = document.getElementById('roomId').value.trim();
       if (!roomId) return;
-      ws.send(JSON.stringify({type:'join_room', payload:{room_id: roomId, role:'spectator'}}));
+      sendMsg('join_room', {room_id: roomId, role:'spectator'});
     };
-    document.getElementById('ready').onclick = () => ws.send(JSON.stringify({type:'set_ready', payload:{ready:true}}));
-    document.getElementById('leave').onclick = () => ws.send(JSON.stringify({type:'leave'}));
-    document.getElementById('pass').onclick = () => ws.send(JSON.stringify({type:'pass'}));
-    document.getElementById('resign').onclick = () => ws.send(JSON.stringify({type:'resign'}));
-    document.getElementById('restart').onclick = () => ws.send(JSON.stringify({type:'request_restart'}));
+    document.getElementById('ready').onclick = () => sendMsg('set_ready', {ready:true});
+    document.getElementById('leave').onclick = () => sendMsg('leave');
+    document.getElementById('pass').onclick = () => sendMsg('pass');
+    document.getElementById('resign').onclick = () => sendMsg('resign');
+    document.getElementById('restart').onclick = () => sendMsg('request_restart');
 
     boardCanvas.addEventListener('click', (e) => {
       if (!started) return;
@@ -206,7 +238,7 @@
       const c = Math.round((x - pad) / grid);
       const r = Math.round((y - pad) / grid);
       if (r < 0 || r > 18 || c < 0 || c > 18) return;
-      ws.send(JSON.stringify({type:'place', payload:{row:r, col:c}}));
+      sendMsg('place', {row:r, col:c});
     });
 
     drawBoard();
