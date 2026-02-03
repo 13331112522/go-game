@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>围棋联机</title>
+  <style>
+    :root {
+      --bg: #f7f0e6;
+      --ink: #222;
+      --board: #d2a15a;
+      --line: #2b1f0e;
+      --accent: #2f5d50;
+    }
+    body {
+      margin: 0;
+      font-family: "Noto Serif SC", "Source Han Serif SC", serif;
+      background: radial-gradient(circle at 10% 10%, #fff6e8, var(--bg));
+      color: var(--ink);
+    }
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    .row { display: flex; gap: 24px; flex-wrap: wrap; }
+    .card {
+      background: rgba(255, 255, 255, 0.75);
+      border: 1px solid #e3d3bf;
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.08);
+    }
+    .lobby { min-width: 280px; flex: 1; }
+    .board-area { flex: 2; min-width: 320px; }
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      margin-right: 8px;
+    }
+    input { padding: 8px; border-radius: 8px; border: 1px solid #d9c7b0; }
+    #board { width: 100%; max-width: 720px; aspect-ratio: 1/1; background: var(--board); border-radius: 12px; }
+    .status { margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>围棋联机</h1>
+    <div class="row">
+      <div class="card lobby">
+        <h2>联机大厅</h2>
+        <div>
+          <button id="create">新建房间</button>
+        </div>
+        <div style="margin-top:12px;">
+          <input id="roomId" placeholder="房间号" />
+          <button id="join">加入房间</button>
+          <button id="watch">观战</button>
+        </div>
+        <div style="margin-top:12px;">
+          <button id="ready">准备</button>
+          <button id="leave">退出房间</button>
+        </div>
+        <div class="status" id="lobbyStatus">未连接</div>
+        <div class="status" id="roomStatus"></div>
+      </div>
+
+      <div class="card board-area">
+        <h2>棋盘</h2>
+        <canvas id="board" width="720" height="720"></canvas>
+        <div class="status" id="gameStatus">等待开始</div>
+        <div style="margin-top:12px;">
+          <button id="pass">停一手</button>
+          <button id="resign">认输</button>
+          <button id="restart">重新开局</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+
+    let currentRoom = null;
+    let myColor = null;
+    let started = false;
+    let board = Array.from({length:19}, () => Array(19).fill(0));
+    let turn = 'B';
+    let captures = {B:0, W:0};
+
+    const boardCanvas = document.getElementById('board');
+    const ctx = boardCanvas.getContext('2d');
+
+    function drawBoard() {
+      const size = boardCanvas.width;
+      const pad = size * 0.06;
+      const grid = (size - pad * 2) / 18;
+
+      ctx.clearRect(0,0,size,size);
+      ctx.fillStyle = '#d2a15a';
+      ctx.fillRect(0,0,size,size);
+
+      ctx.strokeStyle = '#2b1f0e';
+      for (let i = 0; i < 19; i++) {
+        const p = pad + i * grid;
+        ctx.beginPath();
+        ctx.moveTo(pad, p);
+        ctx.lineTo(size - pad, p);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(p, pad);
+        ctx.lineTo(p, size - pad);
+        ctx.stroke();
+      }
+
+      for (let r = 0; r < 19; r++) {
+        for (let c = 0; c < 19; c++) {
+          if (board[r][c] === 0) continue;
+          const x = pad + c * grid;
+          const y = pad + r * grid;
+          ctx.beginPath();
+          ctx.fillStyle = board[r][c] === 1 ? '#111' : '#f2f2f2';
+          ctx.arc(x, y, grid * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#000';
+          ctx.stroke();
+        }
+      }
+    }
+
+    function setStatus(el, text) { el.textContent = text; }
+
+    ws.onopen = () => setStatus(document.getElementById('lobbyStatus'), '已连接');
+    ws.onclose = () => setStatus(document.getElementById('lobbyStatus'), '断开连接');
+
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'room_created' || msg.type === 'room_update') {
+        currentRoom = msg.payload.room_id;
+        const players = msg.payload.players.map(p => `${p.name}(${p.ready ? '已准备' : '未准备'})`).join(' / ');
+        const spectators = msg.payload.spectators ? msg.payload.spectators.map(s => s.name).join(' / ') : '';
+        const specText = spectators ? ` | 观战: ${spectators}` : '';
+        setStatus(document.getElementById('roomStatus'), `房间 ${currentRoom}: ${players}${specText}`);
+      }
+      if (msg.type === 'game_start') {
+        started = true;
+        board = msg.payload.board;
+        turn = msg.payload.turn;
+        captures = msg.payload.captures || {B:0, W:0};
+        myColor = msg.payload.your_color || null;
+        const who = myColor ? (myColor === 'B' ? '黑' : '白') : '观战';
+        setStatus(document.getElementById('gameStatus'), `对局开始，你是${who}，轮到 ${turn === 'B' ? '黑' : '白'}`);
+        drawBoard();
+      }
+      if (msg.type === 'game_update') {
+        board = msg.payload.board;
+        turn = msg.payload.turn;
+        captures = msg.payload.captures || captures;
+        setStatus(document.getElementById('gameStatus'), `轮到 ${turn === 'B' ? '黑' : '白'} / 提子 黑:${captures.B} 白:${captures.W}`);
+        drawBoard();
+      }
+      if (msg.type === 'game_over') {
+        started = false;
+        board = msg.payload.board;
+        const s = msg.payload.score;
+        setStatus(document.getElementById('gameStatus'), `对局结束(${msg.payload.reason}) 黑:${s.B} 白:${s.W}`);
+        drawBoard();
+      }
+      if (msg.type === 'info') {
+        alert(msg.payload.message);
+      }
+      if (msg.type === 'error') {
+        alert(msg.payload.message);
+      }
+    };
+
+    document.getElementById('create').onclick = () => ws.send(JSON.stringify({type:'create_room'}));
+    document.getElementById('join').onclick = () => {
+      const roomId = document.getElementById('roomId').value.trim();
+      if (!roomId) return;
+      ws.send(JSON.stringify({type:'join_room', payload:{room_id: roomId}}));
+    };
+    document.getElementById('watch').onclick = () => {
+      const roomId = document.getElementById('roomId').value.trim();
+      if (!roomId) return;
+      ws.send(JSON.stringify({type:'join_room', payload:{room_id: roomId, role:'spectator'}}));
+    };
+    document.getElementById('ready').onclick = () => ws.send(JSON.stringify({type:'set_ready', payload:{ready:true}}));
+    document.getElementById('leave').onclick = () => ws.send(JSON.stringify({type:'leave'}));
+    document.getElementById('pass').onclick = () => ws.send(JSON.stringify({type:'pass'}));
+    document.getElementById('resign').onclick = () => ws.send(JSON.stringify({type:'resign'}));
+    document.getElementById('restart').onclick = () => ws.send(JSON.stringify({type:'request_restart'}));
+
+    boardCanvas.addEventListener('click', (e) => {
+      if (!started) return;
+      const rect = boardCanvas.getBoundingClientRect();
+      const size = boardCanvas.width;
+      const pad = size * 0.06;
+      const grid = (size - pad * 2) / 18;
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const c = Math.round((x - pad) / grid);
+      const r = Math.round((y - pad) / grid);
+      if (r < 0 || r > 18 || c < 0 || c > 18) return;
+      ws.send(JSON.stringify({type:'place', payload:{row:r, col:c}}));
+    });
+
+    drawBoard();
+  </script>
+</body>
+</html>
